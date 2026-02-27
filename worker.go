@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"adam/ui"
@@ -117,18 +118,38 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 		default:
 		}
 
+		// check if our range was shrunk by work stealing
+		partSize := atomic.LoadInt64(&part.End) - part.Start + 1
+		if part.CurrentOffset >= partSize {
+			part.IsComplete = true
+			break
+		}
+
 		// we have to check if paused before each read
 		model.WaitIfPaused()
 
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			_, writeErr := file.Write(buf[:n])
-			if writeErr != nil {
-				return writeErr
+			writeN := int64(n)
+			// clamp write to part boundary (may have shrunk due to work stealing)
+			remaining := atomic.LoadInt64(&part.End) - part.Start + 1 - part.CurrentOffset
+			if writeN > remaining {
+				writeN = remaining
 			}
-			part.CurrentOffset += int64(n)
+			if writeN > 0 {
+				_, writeErr := file.Write(buf[:writeN])
+				if writeErr != nil {
+					return writeErr
+				}
+				part.CurrentOffset += writeN
+				model.UpdateWorkerProgress(part.ID, part.CurrentOffset)
+			}
 
-			model.UpdateWorkerProgress(part.ID, part.CurrentOffset)
+			// check again after write
+			if part.CurrentOffset >= atomic.LoadInt64(&part.End)-part.Start+1 {
+				part.IsComplete = true
+				break
+			}
 		}
 
 		if readErr == io.EOF {

@@ -143,13 +143,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	handleQuitMode(model.GetQuitMode(), state, config.numWorkers)
+	handleQuitMode(model.GetQuitMode(), state)
 }
 
-func handleQuitMode(mode ui.QuitMode, state *DownloadState, numWorkers int) {
+func handleQuitMode(mode ui.QuitMode, state *DownloadState) {
 	switch mode {
 	case ui.QuitModeClean:
-		util.CleanupSession(state.Filename, numWorkers)
+		util.CleanupSession(state.Filename, len(state.Parts))
 		fmt.Println("Download cancelled.")
 
 	case ui.QuitModeSave:

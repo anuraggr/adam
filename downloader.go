@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	//shrinking the victims size should be an atomic operation
+	"sync/atomic"
 	"time"
 
 	"adam/ui"
@@ -20,6 +23,7 @@ type DownloadConfig struct {
 	minMeanSpeedForRestart float64
 	slowWorkerThreshold    float64
 	maxWorkerRestarts      int
+	minStealSize           int64
 }
 
 func DefaultConfig() DownloadConfig {
@@ -30,6 +34,7 @@ func DefaultConfig() DownloadConfig {
 		minMeanSpeedForRestart: 100 * 1024,
 		slowWorkerThreshold:    0.3,
 		maxWorkerRestarts:      5,
+		minStealSize:           5 * 1024 * 1024,
 	}
 }
 
@@ -44,6 +49,7 @@ func RunDownload(config DownloadConfig, state *DownloadState, model *ui.Model, p
 	var wg sync.WaitGroup
 	var downloadErr error
 	var errMu sync.Mutex
+	var partsMu sync.Mutex
 
 	workerCtx := make(map[int]*workerControl)
 	var ctxMu sync.RWMutex
@@ -89,7 +95,7 @@ func RunDownload(config DownloadConfig, state *DownloadState, model *ui.Model, p
 			case <-done:
 				return
 			case <-ticker.C:
-				checkAndRestartSlowWorkers(state, workerCtx, &ctxMu, model, config, &wg, &downloadErr, &errMu, program)
+				checkAndRestartSlowWorkers(state, workerCtx, &ctxMu, model, config, &wg, &downloadErr, &errMu, &partsMu, program)
 			}
 		}
 	}()
@@ -111,7 +117,7 @@ func RunDownload(config DownloadConfig, state *DownloadState, model *ui.Model, p
 		ctxMu.Unlock()
 
 		wg.Add(1)
-		go runWorker(ctx, state.URL, part, state.Filename, model, config, &wg, &downloadErr, &errMu)
+		go runWorker(ctx, state.URL, part, state, model, config, &wg, &downloadErr, &errMu, &partsMu, workerCtx, &ctxMu, program)
 	}
 
 	wg.Wait()
@@ -123,8 +129,8 @@ func RunDownload(config DownloadConfig, state *DownloadState, model *ui.Model, p
 		return downloadErr
 	}
 
-	// merge all
-	err := mergeParts(state.Filename, len(state.Parts))
+	// merge all parts sorted by byte range
+	err := mergeParts(state.Filename, state.Parts)
 	if err != nil {
 		program.Send(ui.ErrorMsg{Error: fmt.Errorf("merge failed: %v", err)})
 		return err
@@ -136,10 +142,10 @@ func RunDownload(config DownloadConfig, state *DownloadState, model *ui.Model, p
 	return nil
 }
 
-func runWorker(ctx context.Context, url string, part *Part, baseFilename string, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex) {
+func runWorker(ctx context.Context, url string, part *Part, state *DownloadState, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex, partsMu *sync.Mutex, workerCtx map[int]*workerControl, ctxMu *sync.RWMutex, program *tea.Program) {
 	defer wg.Done()
 
-	err := tryDownload(ctx, url, part, baseFilename, model, config.maxRetries)
+	err := tryDownload(ctx, url, part, state.Filename, model, config.maxRetries)
 	if err != nil {
 		if errors.Is(err, ErrWorkerCancelled) {
 			return
@@ -152,12 +158,112 @@ func runWorker(ctx context.Context, url string, part *Part, baseFilename string,
 			*downloadErr = err
 		}
 		errMu.Unlock()
-	} else {
-		part.IsComplete = true
+		return
+	}
+
+	part.IsComplete = true
+
+	// work stealing loop: keep stealing until no work is available
+	for {
+		// check if there's a fatal error, no point stealing more
+		errMu.Lock()
+		hasErr := *downloadErr != nil
+		errMu.Unlock()
+		if hasErr {
+			return
+		}
+
+		stolenPart := stealWork(state, partsMu, program, config)
+		if stolenPart == nil {
+			return // nothing left to steal
+		}
+
+		// register the stolen part with the UI
+		model.RegisterWorker(stolenPart.ID, stolenPart.Start, stolenPart.End)
+
+		// create a new context for this stolen work
+		newCtx, newCancel := context.WithCancel(context.Background())
+		ctxMu.Lock()
+		workerCtx[stolenPart.ID] = &workerControl{ctx: newCtx, cancel: newCancel}
+		ctxMu.Unlock()
+
+		err := tryDownload(newCtx, url, stolenPart, state.Filename, model, config.maxRetries)
+		if err != nil {
+			if errors.Is(err, ErrWorkerCancelled) {
+				return
+			}
+			errMu.Lock()
+			if *downloadErr == nil {
+				*downloadErr = err
+			}
+			if errors.Is(err, ErrLinkExpired) {
+				*downloadErr = err
+			}
+			errMu.Unlock()
+			return
+		}
+
+		stolenPart.IsComplete = true
 	}
 }
 
-func checkAndRestartSlowWorkers(state *DownloadState, workerCtx map[int]*workerControl, ctxMu *sync.RWMutex, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex, program *tea.Program) {
+// stealWork finds the worker with the most remaining bytes and steals the
+// back half of its range. Returns nil if no worker has enough to steal.
+func stealWork(state *DownloadState, partsMu *sync.Mutex, program *tea.Program, config DownloadConfig) *Part {
+	partsMu.Lock()
+	defer partsMu.Unlock()
+
+	var victim *Part
+	var maxRemaining int64
+
+	for _, p := range state.Parts {
+		if p.IsComplete {
+			continue
+		}
+		remaining := atomic.LoadInt64(&p.End) - p.Start - p.CurrentOffset + 1
+		if remaining > maxRemaining {
+			maxRemaining = remaining
+			victim = p
+		}
+	}
+
+	// need at least 2*minStealSize
+	if victim == nil || maxRemaining < 2*config.minStealSize {
+		return nil
+	}
+
+	// the victim has downloaded bytes [start.. start+currentoffset-1]
+	// it still needs to download [start+currentoffset..end]
+	// we steal the back half: [midpoint .. oldEnd]
+	victimCurrentPos := victim.Start + victim.CurrentOffset
+	victimEnd := atomic.LoadInt64(&victim.End)
+	midpoint := victimCurrentPos + (victimEnd-victimCurrentPos+1)/2
+
+	newPart := &Part{
+		ID:    len(state.Parts),
+		Start: midpoint,
+		End:   victimEnd,
+	}
+
+	program.Send(ui.DebugMsg{Message: fmt.Sprintf(
+		"Worker stole from part %d: new part %d [%s-%s]",
+		victim.ID, newPart.ID,
+		formatBytesShort(newPart.Start), formatBytesShort(newPart.End),
+	)})
+
+	// shrink the victim's range atomically so the worker sees it
+	atomic.StoreInt64(&victim.End, midpoint-1)
+
+	state.Parts = append(state.Parts, newPart)
+	return newPart
+}
+
+func formatBytesShort(b int64) string {
+	const mb = 1024 * 1024
+	return fmt.Sprintf("%.1fMB", float64(b)/float64(mb))
+}
+
+func checkAndRestartSlowWorkers(state *DownloadState, workerCtx map[int]*workerControl, ctxMu *sync.RWMutex, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex, partsMu *sync.Mutex, program *tea.Program) {
 	var speeds []float64
 	var totalSpeed float64
 	var activeWorkers []*Part
@@ -214,7 +320,7 @@ func checkAndRestartSlowWorkers(state *DownloadState, workerCtx map[int]*workerC
 			ctxMu.Unlock()
 
 			wg.Add(1)
-			go runWorker(ctx, state.URL, part, state.Filename, model, config, wg, downloadErr, errMu)
+			go runWorker(ctx, state.URL, part, state, model, config, wg, downloadErr, errMu, partsMu, workerCtx, ctxMu, program)
 		}
 	}
 }
