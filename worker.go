@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"adam/ui"
+	"github.com/anuraggr/adam/ui"
 )
 
 var ErrLinkExpired = errors.New("link expired")

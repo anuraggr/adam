@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"adam/util"
+	"github.com/anuraggr/adam/util"
 
 	tea "github.com/charmbracelet/bubbletea"
 )

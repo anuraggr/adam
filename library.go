@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"adam/util"
+	"github.com/anuraggr/adam/util"
 )
 
 func listSessions(filter string) {

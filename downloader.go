@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"adam/ui"
-	"adam/util"
+	"github.com/anuraggr/adam/ui"
+	"github.com/anuraggr/adam/util"
 
 	tea "github.com/charmbracelet/bubbletea"
 )

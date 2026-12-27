@@ -1,4 +1,4 @@
-module adam
+module github.com/anuraggr/adam
 
 go 1.23
 
