@@ -11,7 +11,7 @@ import (
 )
 
 func FormatBytes(bytes int64) string {
-	if bytes == 0 {
+	if bytes <= 0 {
 		return "0 B"
 	}
 
@@ -28,7 +28,7 @@ func FormatBytes(bytes int64) string {
 }
 
 func FormatSpeed(bps float64) string {
-	if bps == 0 {
+	if bps <= 0 {
 		return "-- B/s"
 	}
 
@@ -47,24 +47,28 @@ func GetConfigDir() string {
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		home, _ := os.UserHomeDir()
-		configDir = home
+		if home != "" {
+			configDir = filepath.Join(home, ".config")
+		} else {
+			configDir = "."
+		}
 	}
 
 	dir := filepath.Join(configDir, "adam")
-	os.MkdirAll(dir, 0755)
+	os.MkdirAll(dir, 0700)
 
 	return dir
 }
 
 func GetOngoingDir() string {
 	dir := filepath.Join(GetConfigDir(), "ongoing")
-	os.MkdirAll(dir, 0755)
+	os.MkdirAll(dir, 0700)
 	return dir
 }
 
 func GetCompleteDir() string {
 	dir := filepath.Join(GetConfigDir(), "complete")
-	os.MkdirAll(dir, 0755)
+	os.MkdirAll(dir, 0700)
 	return dir
 }
 
@@ -151,14 +155,22 @@ func CleanupSession(filename string) {
 	CleanupTempFiles(filename)
 }
 
-func CompleteSession(filename string) {
-	MoveToComplete(filename)
+func CompleteSession(filename string) error {
+	err := MoveToComplete(filename)
 	CleanupTempFiles(filename)
+	return err
 }
 
 func TruncateString(str string, maxLen int) string {
-	if len(str) > maxLen {
-		return str[0:maxLen-3] + "..."
+	if maxLen <= 0 {
+		return ""
 	}
-	return str
+	runes := []rune(str)
+	if len(runes) <= maxLen {
+		return str
+	}
+	if maxLen <= 3 {
+		return string(runes[:maxLen])
+	}
+	return string(runes[:maxLen-3]) + "..."
 }

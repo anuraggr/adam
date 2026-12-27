@@ -2,8 +2,6 @@ package ui
 
 import (
 	"time"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 type SpeedMsg struct {
@@ -30,11 +28,3 @@ const (
 	QuitModeClean
 	QuitModeSave
 )
-
-type QuitMsg struct {
-	Mode QuitMode
-}
-
-func StartDownloadCmd(downloadFn func() tea.Msg) tea.Cmd {
-	return downloadFn
-}

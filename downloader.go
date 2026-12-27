@@ -197,7 +197,10 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 		return err
 	}
 
-	util.CompleteSession(state.Filename)
+	if err := util.CompleteSession(state.Filename); err != nil {
+		sendMsg(program, ui.ErrorMsg{Error: fmt.Errorf("failed to save session: %v", err)})
+		return err
+	}
 
 	sendMsg(program, ui.DoneMsg{})
 	return nil
@@ -253,7 +256,7 @@ func finishDownloadFile(filename string, state *DownloadState) error {
 			return fmt.Errorf("part %d is not complete", part.ID)
 		}
 		partSize := atomic.LoadInt64(&part.End) - part.Start + 1
-		if currentOffset := atomic.LoadInt64(&part.CurrentOffset); currentOffset != partSize {
+		if currentOffset := atomic.LoadInt64(&part.CurrentOffset); currentOffset < partSize {
 			return fmt.Errorf("part %d has downloaded %d of %d bytes", part.ID, currentOffset, partSize)
 		}
 	}
@@ -375,7 +378,7 @@ func stealWork(state *DownloadState, partsMu *sync.Mutex, model *ui.Model, progr
 	sendMsg(program, ui.DebugMsg{Message: fmt.Sprintf(
 		"Worker stole from part %d: new part %d [%s-%s]",
 		victim.ID, newPart.ID,
-		formatBytesShort(newPart.Start), formatBytesShort(newPart.End),
+		util.FormatBytes(newPart.Start), util.FormatBytes(newPart.End),
 	)})
 
 	// shrink the victim's range atomically so the worker sees it
@@ -384,11 +387,6 @@ func stealWork(state *DownloadState, partsMu *sync.Mutex, model *ui.Model, progr
 
 	state.Parts = append(state.Parts, newPart)
 	return newPart
-}
-
-func formatBytesShort(b int64) string {
-	const mb = 1024 * 1024
-	return fmt.Sprintf("%.1fMB", float64(b)/float64(mb))
 }
 
 func checkAndRestartSlowWorkers(ctx context.Context, state *DownloadState, workerCtx map[int]*workerControl, ctxMu *sync.RWMutex, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex, partsMu *sync.Mutex, launchMu *sync.Mutex, stopping *bool, program *tea.Program) {

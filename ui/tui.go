@@ -18,7 +18,6 @@ const defaultRows = 8 // rows are fixed for now
 type Model struct {
 	mu             sync.RWMutex
 	width          int
-	height         int
 	rows           int
 	cols           int
 	chunks         int // rows * cols
@@ -222,19 +221,6 @@ func (m *Model) TotalReceived() int64 {
 	return total
 }
 
-func (m *Model) CompletedChunks() int {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	count := 0
-	for _, c := range m.chunkStatus {
-		if c {
-			count++
-		}
-	}
-	return count
-}
-
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
@@ -256,7 +242,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.mu.Lock()
 		m.width = msg.Width
-		m.height = msg.Height
 		m.recalculateGrid()
 		m.mu.Unlock()
 		return m, tea.ClearScreen

@@ -227,8 +227,16 @@ func main() {
 				ETag:         info.etag,
 				LastModified: info.lastModified,
 			}
-			SaveState(statePath, state)
-			util.CompleteSession(outFileName)
+			if err := SaveState(statePath, state); err != nil {
+				fmt.Println("Error saving state:", err)
+				util.ReleaseSessionLock(sessionLock, lockName)
+				os.Exit(1)
+			}
+			if err := util.CompleteSession(outFileName); err != nil {
+				fmt.Println("Error saving session:", err)
+				util.ReleaseSessionLock(sessionLock, lockName)
+				os.Exit(1)
+			}
 			fmt.Println("Download complete.")
 			return
 		}

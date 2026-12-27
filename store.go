@@ -69,7 +69,8 @@ func SaveState(filename string, state *DownloadState) error {
 	// write to a temp file and rename it over the state file, so a
 	// crash mid-write doesn't corrupt the previous state
 	tmpFilename := filename + ".json.tmp"
-	file, err := os.OpenFile(tmpFilename, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	// state files can contain signed urls, keep them owner-only
+	file, err := os.OpenFile(tmpFilename, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}

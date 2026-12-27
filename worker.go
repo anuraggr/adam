@@ -173,12 +173,14 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 				writeN = remaining
 			}
 			if writeN > 0 {
-				writeOffset := part.Start + atomic.LoadInt64(&part.CurrentOffset)
-				_, writeErr := file.WriteAt(buf[:writeN], writeOffset)
-				if writeErr != nil {
+				// claim the range before writing it so work stealing,
+				// which reads the offset, never sees a half-written chunk
+				currentOffset := atomic.AddInt64(&part.CurrentOffset, writeN)
+				writeOffset := part.Start + (currentOffset - writeN)
+				if _, writeErr := file.WriteAt(buf[:writeN], writeOffset); writeErr != nil {
+					atomic.AddInt64(&part.CurrentOffset, -writeN)
 					return writeErr
 				}
-				currentOffset := atomic.AddInt64(&part.CurrentOffset, writeN)
 				model.UpdateWorkerProgress(part.ID, currentOffset)
 			}
 
