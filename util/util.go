@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func FormatBytes(bytes int64) string {
@@ -68,10 +69,22 @@ func GetStatePath(filename string) string {
 	return filepath.Join(GetOngoingDir(), filename)
 }
 
-func CleanupTempFiles(baseFilename string, numWorkers int) {
-	for i := 0; i < numWorkers; i++ {
-		os.Remove(fmt.Sprintf("%s.part_%d.tmp", baseFilename, i))
+func CleanupTempFiles(baseFilename string) {
+	// remove every part file for this download, however many parts
+	// (including stolen ones) it ended up having
+	dir := filepath.Dir(baseFilename)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
 	}
+
+	prefix := filepath.Base(baseFilename) + ".part_"
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) && strings.HasSuffix(entry.Name(), ".tmp") {
+			os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+	os.Remove(baseFilename + ".merge.tmp")
 }
 
 func MoveToComplete(filename string) error {
@@ -81,14 +94,14 @@ func MoveToComplete(filename string) error {
 	return os.Rename(src, dst)
 }
 
-func CleanupSession(filename string, numWorkers int) {
+func CleanupSession(filename string) {
 	os.Remove(GetStatePath(filename) + ".json")
-	CleanupTempFiles(filename, numWorkers)
+	CleanupTempFiles(filename)
 }
 
-func CompleteSession(filename string, numWorkers int) {
+func CompleteSession(filename string) {
 	MoveToComplete(filename)
-	CleanupTempFiles(filename, numWorkers)
+	CleanupTempFiles(filename)
 }
 
 func TruncateString(str string, maxLen int) string {

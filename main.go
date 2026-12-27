@@ -95,14 +95,16 @@ func main() {
 		}
 		statePath := util.GetStatePath(outFileName)
 
-		// remove any existing state and tmp files for this file
-		util.CleanupSession(outFileName, 20) // 20 as max possible workers to clean
-
 		totalSize, rangeSupported, err = checkServerSupport(url)
 		if err != nil {
 			fmt.Println("Error:", err)
 			return
 		}
+
+		// remove any existing state and tmp files for this file, only
+		// after the server answered, so a failed probe doesn't destroy
+		// a resumable download
+		util.CleanupSession(outFileName)
 
 		if totalSize == 0 {
 			// empty file, nothing to download
@@ -120,7 +122,7 @@ func main() {
 				Parts:     []*Part{},
 			}
 			SaveState(statePath, state)
-			util.CompleteSession(outFileName, 0)
+			util.CompleteSession(outFileName)
 			fmt.Println("Download complete.")
 			return
 		}
@@ -192,7 +194,7 @@ func main() {
 func handleQuitMode(mode ui.QuitMode, state *DownloadState) {
 	switch mode {
 	case ui.QuitModeClean:
-		util.CleanupSession(state.Filename, len(state.Parts))
+		util.CleanupSession(state.Filename)
 		fmt.Println("Download cancelled.")
 
 	case ui.QuitModeSave:

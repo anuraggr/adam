@@ -12,7 +12,10 @@ var ErrNoRangeSupport = errors.New("server does not support range requests")
 
 // returns the file size and whether the server supports range requests
 func checkServerSupport(url string) (int64, bool, error) {
-	req, _ := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to create request: %w", err)
+	}
 	req.Header.Set("Range", "bytes=0-0")
 	req.Header.Set("User-Agent", "Adam/1.0")
 

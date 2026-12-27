@@ -168,7 +168,7 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 		return err
 	}
 
-	util.CompleteSession(state.Filename, len(state.Parts))
+	util.CompleteSession(state.Filename)
 
 	program.Send(ui.DoneMsg{})
 	return nil

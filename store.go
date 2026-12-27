@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 )
@@ -56,7 +57,35 @@ func SaveState(filename string, state *DownloadState) error {
 		return err
 	}
 
-	return os.WriteFile(filename+".json", data, 0644)
+	// write to a temp file and rename it over the state file, so a
+	// crash mid-write doesn't corrupt the previous state
+	tmpFilename := filename + ".json.tmp"
+	file, err := os.OpenFile(tmpFilename, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpFilename, filename+".json"); err != nil {
+		return err
+	}
+
+	// sync the directory so the rename itself survives a crash
+	dir, err := os.Open(filepath.Dir(filename))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func LoadState(filename string) (*DownloadState, error) {
