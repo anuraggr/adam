@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -79,7 +81,8 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", startByte, part.End))
+	requestedEnd := atomic.LoadInt64(&part.End)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", startByte, requestedEnd))
 	req.Header.Set("User-Agent", "Adam/1.0")
 
 	client := &http.Client{}
@@ -96,8 +99,35 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 		return fmt.Errorf("%w: update download link with 'adam update'", ErrLinkExpired)
 	}
 
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+	// we asked for a specific byte range, so the server has to answer with
+	// exactly that range. a 200 response contains the file from byte 0 and
+	// would corrupt this part
+	if resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("server returned unexpected status: %s", resp.Status)
+	}
+
+	if contentRange := resp.Header.Get("Content-Range"); contentRange != "" {
+		// expected format: bytes start-end/total
+		rangeParts := strings.Split(strings.TrimPrefix(contentRange, "bytes "), "/")
+		bounds := strings.Split(rangeParts[0], "-")
+		if len(rangeParts) != 2 || len(bounds) != 2 {
+			return fmt.Errorf("server returned unexpected content range: %s", contentRange)
+		}
+		rangeStart, err := strconv.ParseInt(bounds[0], 10, 64)
+		if err != nil {
+			return fmt.Errorf("server returned unexpected content range: %s", contentRange)
+		}
+		rangeEnd, err := strconv.ParseInt(bounds[1], 10, 64)
+		if err != nil {
+			return fmt.Errorf("server returned unexpected content range: %s", contentRange)
+		}
+		if rangeStart != startByte || rangeEnd != requestedEnd {
+			return fmt.Errorf("server returned unexpected content range: %s", contentRange)
+		}
+	}
+
+	if expectedLength := requestedEnd - startByte + 1; resp.ContentLength >= 0 && resp.ContentLength != expectedLength {
+		return fmt.Errorf("server returned unexpected content length: %d (expected %d)", resp.ContentLength, expectedLength)
 	}
 
 	file, err := os.OpenFile(filename, mode, 0644)
@@ -153,6 +183,12 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 		}
 
 		if readErr == io.EOF {
+			// only complete if we actually received the whole part,
+			// a short body means the connection closed early
+			partSize := atomic.LoadInt64(&part.End) - part.Start + 1
+			if part.CurrentOffset < partSize {
+				return fmt.Errorf("connection closed early after %d/%d bytes for worker %d", part.CurrentOffset, partSize, part.ID)
+			}
 			part.IsComplete = true
 			break
 		}

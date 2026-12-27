@@ -130,7 +130,7 @@ func RunDownload(config DownloadConfig, state *DownloadState, model *ui.Model, p
 	}
 
 	// merge all parts sorted by byte range
-	err := mergeParts(state.Filename, state.Parts)
+	err := mergeParts(state.Filename, state.Parts, state.TotalSize)
 	if err != nil {
 		program.Send(ui.ErrorMsg{Error: fmt.Errorf("merge failed: %v", err)})
 		return err
