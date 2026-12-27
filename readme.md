@@ -42,7 +42,12 @@ adam ls
 
 **Resume a download:**
 ~~~bash
-adam resume <ID>
+adam resume <filename>
+~~~
+
+**Delete a download session:**
+~~~bash
+adam rm <filename>
 ~~~
 
 ## Architecture
@@ -55,16 +60,16 @@ graph TD
         W2[Worker 2: Bytes 26-50%]
         W3[Worker 3: Bytes 51-75%]
         W4[Worker 4: Bytes 76-100%]
-        Merger[File Assembler]
+        DL[Preallocated download file]
     end
     
     Server -- Range Request --> W1
     Server -- Range Request --> W2
     Server -- Range Request --> W3
     Server -- Range Request --> W4
-    W1 --> Merger
-    W2 --> Merger
-    W3 --> Merger
-    W4 --> Merger
-    Merger --> Disk[(Local Disk)]
+    W1 --> DL
+    W2 --> DL
+    W3 --> DL
+    W4 --> DL
+    DL --> Disk[(Local Disk)]
 ~~~

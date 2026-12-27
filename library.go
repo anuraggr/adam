@@ -11,19 +11,29 @@ import (
 
 func listSessions(filter string) {
 	var sessions []*DownloadState
-	var sources []string
+	var statuses []string
+
+	type source struct {
+		dir    string
+		status string
+	}
+	var sources []source
 
 	switch filter {
 	case "ongoing":
-		sources = []string{util.GetOngoingDir()}
+		sources = []source{{util.GetOngoingDir(), "Ongoing"}}
 	case "complete":
-		sources = []string{util.GetCompleteDir()}
+		sources = []source{{util.GetCompleteDir(), "Complete"}}
 	default: // "all"
-		sources = []string{util.GetOngoingDir(), util.GetCompleteDir()}
+		sources = []source{{util.GetOngoingDir(), "Ongoing"}, {util.GetCompleteDir(), "Complete"}}
 	}
 
-	for _, dir := range sources {
-		sessions = append(sessions, loadSessionsFromDir(dir)...)
+	for _, src := range sources {
+		loaded := loadSessionsFromDir(src.dir)
+		sessions = append(sessions, loaded...)
+		for range loaded {
+			statuses = append(statuses, src.status)
+		}
 	}
 
 	if len(sessions) == 0 {
@@ -31,7 +41,7 @@ func listSessions(filter string) {
 		return
 	}
 
-	fmt.Printf("%-3s | %-25s | %-10s | %-8s | %s\n", "ID", "File Name", "Size", "Progress", "Status")
+	fmt.Printf("%-25s | %-10s | %-8s | %s\n", "File Name", "Size", "Progress", "Status")
 	fmt.Println(strings.Repeat("-", 80))
 
 	for i, state := range sessions {
@@ -45,19 +55,11 @@ func listSessions(filter string) {
 			percent = float64(downloaded) / float64(state.TotalSize) * 100
 		}
 
-		status := fmt.Sprintf("%.1f%%", percent)
-		statusLabel := "Ongoing"
-		if percent >= 100 {
-			status = "Done"
-			statusLabel = "Complete"
-		}
-
-		fmt.Printf("%-3d | %-25s | %-10s | %-8s | %s\n",
-			i+1,
-			util.TruncateString(state.Filename, 25),
+		fmt.Printf("%-25s | %-10s | %-8s | %s\n",
+			state.Filename,
 			util.FormatBytes(state.TotalSize),
-			status,
-			statusLabel,
+			fmt.Sprintf("%.1f%%", percent),
+			statuses[i],
 		)
 	}
 }
@@ -77,6 +79,8 @@ func loadSessionsFromDir(dir string) []*DownloadState {
 			state, err := LoadState(path)
 			if err == nil {
 				sessions = append(sessions, state)
+			} else {
+				fmt.Printf("Warning: could not load session %s: %v\n", file.Name(), err)
 			}
 		}
 	}

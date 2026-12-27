@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"adam/ui"
 	"adam/util"
@@ -21,26 +25,35 @@ func main() {
 	command := os.Args[1]
 	var url string
 	var customName string
+	var numWorkersFlag int
 	var isResume bool
 
 	switch command {
 	case "ls", "list":
 		filter := "all"
+		if len(os.Args) > 3 {
+			fmt.Println("Usage: adam ls [-c|--complete|--ongoing]")
+			os.Exit(1)
+		}
 		if len(os.Args) > 2 {
 			switch os.Args[2] {
 			case "-c", "--complete":
 				filter = "complete"
 			case "--ongoing":
 				filter = "ongoing"
+			default:
+				fmt.Printf("Error: unknown ls option '%s'\n", os.Args[2])
+				fmt.Println("Usage: adam ls [-c|--complete|--ongoing]")
+				os.Exit(1)
 			}
 		}
 		listSessions(filter)
 		return
 
 	case "update":
-		if len(os.Args) < 4 {
+		if len(os.Args) != 4 {
 			fmt.Println("Usage: adam update <filename> <new_url>")
-			return
+			os.Exit(1)
 		}
 		if !updateSessionUrl(os.Args[2], os.Args[3]) {
 			os.Exit(1)
@@ -48,7 +61,7 @@ func main() {
 		return
 
 	case "rm", "delete":
-		if len(os.Args) < 3 {
+		if len(os.Args) != 3 {
 			fmt.Println("Usage: adam rm <filename>")
 			os.Exit(1)
 		}
@@ -58,28 +71,51 @@ func main() {
 		return
 
 	case "resume":
-		if len(os.Args) < 3 {
+		if len(os.Args) != 3 {
 			fmt.Println("Usage: adam resume <filename>")
 			os.Exit(1)
 		}
 		isResume = true
 
-	case "help":
+	case "help", "-h", "--help":
 		printHelp()
 		return
 
 	default:
 		url = os.Args[1]
-		// Parse -o flag for custom output name
 		for i := 2; i < len(os.Args); i++ {
-			if os.Args[i] == "-o" && i+1 < len(os.Args) {
+			switch os.Args[i] {
+			case "-o":
+				if i+1 >= len(os.Args) {
+					fmt.Println("Error: -o needs a name")
+					os.Exit(1)
+				}
 				customName = os.Args[i+1]
-				break
+				i++
+			case "-w":
+				if i+1 >= len(os.Args) {
+					fmt.Println("Error: -w needs a worker count")
+					os.Exit(1)
+				}
+				workers, err := strconv.Atoi(os.Args[i+1])
+				if err != nil || workers <= 0 {
+					fmt.Printf("Error: invalid worker count '%s'\n", os.Args[i+1])
+					os.Exit(1)
+				}
+				numWorkersFlag = workers
+				i++
+			default:
+				fmt.Printf("Error: unexpected argument '%s'\n", os.Args[i])
+				fmt.Println("Usage: adam <url> [-o <name>] [-w <workers>]")
+				os.Exit(1)
 			}
 		}
 	}
 
 	config := DefaultConfig()
+	if numWorkersFlag > 0 {
+		config.numWorkers = numWorkersFlag
+	}
 	var state *DownloadState
 	var totalSize int64
 	var rangeSupported bool
@@ -128,13 +164,6 @@ func main() {
 		fmt.Printf("Resuming download: %s\n", outFileName)
 	} else {
 		// fresh download
-		if customName != "" {
-			outFileName = customName
-		} else {
-			outFileName = filepath.Base(url)
-		}
-		statePath := util.GetStatePath(outFileName)
-
 		info, err := checkServerSupport(url)
 		if err != nil {
 			fmt.Println("Error:", err)
@@ -142,6 +171,16 @@ func main() {
 		}
 		totalSize = info.size
 		rangeSupported = info.rangeSupported
+
+		// -o wins, then the server's content-disposition, then the url path
+		if customName != "" {
+			outFileName = customName
+		} else if info.filename != "" {
+			outFileName = sanitizeFilename(info.filename)
+		} else {
+			outFileName = downloadFilename(url)
+		}
+		statePath := util.GetStatePath(outFileName)
 
 		// remove any existing state and tmp files for this file, only
 		// after the server answered, so a failed probe doesn't destroy
@@ -265,12 +304,37 @@ func handleQuitMode(mode ui.QuitMode, state *DownloadState) {
 	}
 }
 
+// file name from the url path, without query string or percent-encoding
+func downloadFilename(rawURL string) string {
+	if parsed, err := url.Parse(rawURL); err == nil {
+		name := path.Base(parsed.Path)
+		if unescaped, err := url.PathUnescape(name); err == nil {
+			name = unescaped
+		}
+		if name != "" && name != "." && name != "/" {
+			return sanitizeFilename(name)
+		}
+	}
+	return sanitizeFilename(filepath.Base(rawURL))
+}
+
+// server-provided names must not escape into other directories
+func sanitizeFilename(name string) string {
+	name = strings.ReplaceAll(name, "/", "_")
+	name = strings.ReplaceAll(name, "\\", "_")
+	if name == "" || name == "." || name == ".." {
+		return "download"
+	}
+	return name
+}
+
 func printHelp() {
 	fmt.Println(`Adam - A fast download manager with resume support
 
 Usage:
   adam <url>                   Start a new download
   adam <url> -o <name>         Download with custom filename
+  adam <url> -w <workers>      Number of workers (default 8)
   adam resume <filename>       Resume a paused download
   adam update <file> <url>     Update the URL for a paused download
   adam rm <filename>           Delete a download session
