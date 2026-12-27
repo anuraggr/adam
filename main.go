@@ -47,6 +47,16 @@ func main() {
 		}
 		return
 
+	case "rm", "delete":
+		if len(os.Args) < 3 {
+			fmt.Println("Usage: adam rm <filename>")
+			os.Exit(1)
+		}
+		if !deleteSession(os.Args[2]) {
+			os.Exit(1)
+		}
+		return
+
 	case "resume":
 		if len(os.Args) < 3 {
 			fmt.Println("Usage: adam resume <filename>")
@@ -85,6 +95,33 @@ func main() {
 			fmt.Printf("Error: No session found for '%s'\n", outFileName)
 			os.Exit(1)
 		}
+
+		// make sure the file on the server is still the one we started
+		// downloading, offsets into a changed file would corrupt the result
+		probe, err := checkServerSupport(state.URL)
+		if err != nil {
+			fmt.Println("Error:", err)
+			os.Exit(1)
+		}
+		if probe.size != state.TotalSize {
+			fmt.Printf("Error: file size changed from %d to %d, refusing to resume. Delete the session with 'adam rm %s' and start over\n", state.TotalSize, probe.size, outFileName)
+			os.Exit(1)
+		}
+		if state.ETag != "" && probe.etag != "" && state.ETag != probe.etag {
+			fmt.Printf("Error: file changed on the server (etag mismatch), refusing to resume. Delete the session with 'adam rm %s' and start over\n", outFileName)
+			os.Exit(1)
+		}
+		if state.LastModified != "" && probe.lastModified != "" && state.LastModified != probe.lastModified {
+			fmt.Printf("Error: file changed on the server (last-modified mismatch), refusing to resume. Delete the session with 'adam rm %s' and start over\n", outFileName)
+			os.Exit(1)
+		}
+		if state.ETag == "" {
+			state.ETag = probe.etag
+		}
+		if state.LastModified == "" {
+			state.LastModified = probe.lastModified
+		}
+
 		url = state.URL
 		totalSize = state.TotalSize
 		config.numWorkers = len(state.Parts)
@@ -98,11 +135,13 @@ func main() {
 		}
 		statePath := util.GetStatePath(outFileName)
 
-		totalSize, rangeSupported, err = checkServerSupport(url)
+		info, err := checkServerSupport(url)
 		if err != nil {
 			fmt.Println("Error:", err)
 			os.Exit(1)
 		}
+		totalSize = info.size
+		rangeSupported = info.rangeSupported
 
 		// remove any existing state and tmp files for this file, only
 		// after the server answered, so a failed probe doesn't destroy
@@ -119,10 +158,13 @@ func main() {
 			file.Close()
 
 			state = &DownloadState{
-				URL:       url,
-				Filename:  outFileName,
-				TotalSize: totalSize,
-				Parts:     []*Part{},
+				Version:      currentStateVersion,
+				URL:          url,
+				Filename:     outFileName,
+				TotalSize:    totalSize,
+				Parts:        []*Part{},
+				ETag:         info.etag,
+				LastModified: info.lastModified,
 			}
 			SaveState(statePath, state)
 			util.CompleteSession(outFileName)
@@ -141,10 +183,13 @@ func main() {
 		}
 
 		state = &DownloadState{
-			URL:       url,
-			Filename:  outFileName,
-			TotalSize: totalSize,
-			Parts:     make([]*Part, config.numWorkers),
+			Version:      currentStateVersion,
+			URL:          url,
+			Filename:     outFileName,
+			TotalSize:    totalSize,
+			Parts:        make([]*Part, config.numWorkers),
+			ETag:         info.etag,
+			LastModified: info.lastModified,
 		}
 
 		chunkSize := totalSize / int64(config.numWorkers)
@@ -228,6 +273,7 @@ Usage:
   adam <url> -o <name>         Download with custom filename
   adam resume <filename>       Resume a paused download
   adam update <file> <url>     Update the URL for a paused download
+  adam rm <filename>           Delete a download session
   adam ls                      List all download sessions
   adam ls --ongoing            List ongoing downloads only
   adam ls -c                   List completed downloads only

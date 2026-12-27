@@ -103,6 +103,32 @@ func updateSessionUrl(targetFile string, newUrl string) bool {
 	fmt.Printf("OLD: %s\n", util.TruncateString(state.URL, 50))
 	fmt.Printf("NEW: %s\n", util.TruncateString(newUrl, 50))
 
+	// the new link has to point at the same file, otherwise the
+	// already downloaded bytes would end up in the wrong download
+	probe, err := checkServerSupport(newUrl)
+	if err != nil {
+		fmt.Println("Error probing new URL:", err)
+		return false
+	}
+	if probe.size != state.TotalSize {
+		fmt.Printf("Error: new URL file size is %d, expected %d. Refusing to update\n", probe.size, state.TotalSize)
+		return false
+	}
+	if state.ETag != "" && probe.etag != "" && state.ETag != probe.etag {
+		fmt.Println("Error: new URL points at a changed file (etag mismatch). Refusing to update")
+		return false
+	}
+	if state.LastModified != "" && probe.lastModified != "" && state.LastModified != probe.lastModified {
+		fmt.Println("Error: new URL points at a changed file (last-modified mismatch). Refusing to update")
+		return false
+	}
+	if state.ETag == "" {
+		state.ETag = probe.etag
+	}
+	if state.LastModified == "" {
+		state.LastModified = probe.lastModified
+	}
+
 	state.URL = newUrl
 	err = SaveState(statePath, state)
 	if err != nil {
@@ -111,4 +137,25 @@ func updateSessionUrl(targetFile string, newUrl string) bool {
 	}
 	fmt.Println("Success! Run 'adam resume " + targetFile + "' to continue.")
 	return true
+}
+
+func deleteSession(targetFile string) bool {
+	ongoingPath := util.GetStatePath(targetFile) + ".json"
+	completePath := filepath.Join(util.GetCompleteDir(), targetFile+".json")
+
+	if _, err := os.Stat(ongoingPath); err == nil {
+		os.Remove(ongoingPath)
+		util.CleanupTempFiles(targetFile)
+		fmt.Printf("Deleted session for '%s'\n", targetFile)
+		return true
+	}
+	if _, err := os.Stat(completePath); err == nil {
+		os.Remove(completePath)
+		util.CleanupTempFiles(targetFile)
+		fmt.Printf("Deleted session for '%s'\n", targetFile)
+		return true
+	}
+
+	fmt.Printf("Error: Could not find session for '%s'\n", targetFile)
+	return false
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,11 +20,16 @@ type Part struct {
 	LastBytes int64 `json:"-"`
 }
 
+const currentStateVersion = 1
+
 type DownloadState struct {
-	URL       string  `json:"url"`
-	Filename  string  `json:"filename"`
-	TotalSize int64   `json:"total_size"`
-	Parts     []*Part `json:"parts"`
+	Version      int     `json:"version"`
+	URL          string  `json:"url"`
+	Filename     string  `json:"filename"`
+	TotalSize    int64   `json:"total_size"`
+	Parts        []*Part `json:"parts"`
+	ETag         string  `json:"etag,omitempty"`
+	LastModified string  `json:"last_modified,omitempty"`
 
 	// mu guards Parts and Part.IsComplete, workers update the
 	// offset and end fields atomically instead
@@ -35,10 +41,13 @@ func SaveState(filename string, state *DownloadState) error {
 	// workers updating parts, offsets are read atomically
 	state.mu.Lock()
 	snapshot := &DownloadState{
-		URL:       state.URL,
-		Filename:  state.Filename,
-		TotalSize: state.TotalSize,
-		Parts:     make([]*Part, len(state.Parts)),
+		Version:      state.Version,
+		URL:          state.URL,
+		Filename:     state.Filename,
+		TotalSize:    state.TotalSize,
+		Parts:        make([]*Part, len(state.Parts)),
+		ETag:         state.ETag,
+		LastModified: state.LastModified,
 	}
 	for i, part := range state.Parts {
 		snapshot.Parts[i] = &Part{
@@ -99,6 +108,13 @@ func LoadState(filename string) (*DownloadState, error) {
 	err = json.Unmarshal(data, state)
 	if err != nil {
 		return nil, err
+	}
+
+	// states saved before versioning existed are version 1
+	if state.Version == 0 {
+		state.Version = currentStateVersion
+	} else if state.Version > currentStateVersion {
+		return nil, fmt.Errorf("unsupported state version %d", state.Version)
 	}
 
 	return state, nil
