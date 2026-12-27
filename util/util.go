@@ -85,6 +85,7 @@ func CleanupTempFiles(baseFilename string) {
 		}
 	}
 	os.Remove(baseFilename + ".merge.tmp")
+	os.Remove(baseFilename + ".download")
 }
 
 func MoveToComplete(filename string) error {

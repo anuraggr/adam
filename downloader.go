@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 
 	//shrinking the victims size should be an atomic operation
@@ -45,6 +46,12 @@ type workerControl struct {
 
 func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadState, model *ui.Model, program *tea.Program) error {
 	statePath := util.GetStatePath(state.Filename)
+	allocFilename := state.Filename + ".download"
+
+	if err := prepareDownloadFile(allocFilename, state); err != nil {
+		program.Send(ui.ErrorMsg{Error: err})
+		return err
+	}
 
 	var wg sync.WaitGroup
 	var downloadErr error
@@ -149,6 +156,9 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 	wg.Wait()
 	close(done)
 	helperWg.Wait()
+	// flush the downloaded data before saving offsets, so the
+	// saved state never claims bytes that aren't on disk yet
+	syncDownloadFile(allocFilename)
 	SaveState(statePath, state)
 
 	if downloadErr != nil {
@@ -156,15 +166,15 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 		return downloadErr
 	}
 
-	// user quit while downloading, don't merge incomplete parts
+	// user quit while downloading, don't finish incomplete downloads
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 
-	// merge all parts sorted by byte range
-	err := mergeParts(state.Filename, state.Parts, state.TotalSize)
+	// rename the download file to its final name
+	err := finishDownloadFile(allocFilename, state)
 	if err != nil {
-		program.Send(ui.ErrorMsg{Error: fmt.Errorf("merge failed: %v", err)})
+		program.Send(ui.ErrorMsg{Error: fmt.Errorf("failed to finish download: %v", err)})
 		return err
 	}
 
@@ -172,6 +182,72 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 
 	program.Send(ui.DoneMsg{})
 	return nil
+}
+
+// make sure the download file exists with the full file size, workers
+// write into their range of it directly so there's nothing to merge later
+func prepareDownloadFile(filename string, state *DownloadState) error {
+	info, err := os.Stat(filename)
+	if err == nil && info.Size() == state.TotalSize {
+		return nil
+	}
+
+	// file is missing or has the wrong size, saved offsets can't be
+	// trusted anymore (this also resets legacy part-file sessions)
+	state.mu.Lock()
+	for _, part := range state.Parts {
+		atomic.StoreInt64(&part.CurrentOffset, 0)
+		part.IsComplete = false
+	}
+	state.mu.Unlock()
+
+	util.CleanupTempFiles(state.Filename)
+
+	file, err := os.OpenFile(filename, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	if err := file.Truncate(state.TotalSize); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func syncDownloadFile(filename string) {
+	file, err := os.OpenFile(filename, os.O_RDWR, 0644)
+	if err != nil {
+		return
+	}
+	file.Sync()
+	file.Close()
+}
+
+// check that every part downloaded completely and rename the
+// download file to its final name
+func finishDownloadFile(filename string, state *DownloadState) error {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+
+	for _, part := range state.Parts {
+		if !part.IsComplete {
+			return fmt.Errorf("part %d is not complete", part.ID)
+		}
+		partSize := atomic.LoadInt64(&part.End) - part.Start + 1
+		if currentOffset := atomic.LoadInt64(&part.CurrentOffset); currentOffset != partSize {
+			return fmt.Errorf("part %d has downloaded %d of %d bytes", part.ID, currentOffset, partSize)
+		}
+	}
+
+	info, err := os.Stat(filename)
+	if err != nil {
+		return err
+	}
+	if info.Size() != state.TotalSize {
+		return fmt.Errorf("download file has size %d, expected %d", info.Size(), state.TotalSize)
+	}
+
+	return os.Rename(filename, state.Filename)
 }
 
 func runWorker(ctx context.Context, url string, part *Part, state *DownloadState, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex, partsMu *sync.Mutex, workerCtx map[int]*workerControl, ctxMu *sync.RWMutex, program *tea.Program) {

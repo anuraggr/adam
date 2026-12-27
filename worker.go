@@ -19,7 +19,7 @@ var ErrLinkExpired = errors.New("link expired")
 var ErrWorkerCancelled = errors.New("worker cancelled")
 
 func tryDownload(ctx context.Context, url string, part *Part, baseFilename string, model *ui.Model, maxRetries int) error {
-	filename := fmt.Sprintf("%s.part_%d.tmp", baseFilename, part.ID)
+	filename := baseFilename + ".download"
 
 	model.RegisterWorker(part.ID, part.Start, atomic.LoadInt64(&part.End))
 
@@ -47,38 +47,11 @@ func tryDownload(ctx context.Context, url string, part *Part, baseFilename strin
 }
 
 func downloadChunk(ctx context.Context, url string, part *Part, filename string, model *ui.Model) error {
-	mode := os.O_CREATE | os.O_WRONLY
-	startByte := part.Start
-
-	// we resume from current offset if we have progress
-	currentOffset := atomic.LoadInt64(&part.CurrentOffset)
-	if currentOffset > 0 {
-		expectedSize := currentOffset
-		info, err := os.Stat(filename)
-
-		// check if temp matches expected progress
-		if err == nil && info.Size() >= expectedSize {
-			if currentOffset >= (atomic.LoadInt64(&part.End) - part.Start + 1) {
-				return nil
-			}
-
-			if info.Size() > expectedSize {
-				if truncErr := os.Truncate(filename, expectedSize); truncErr != nil {
-					atomic.StoreInt64(&part.CurrentOffset, 0)
-					mode = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
-				} else {
-					startByte = part.Start + currentOffset
-					mode = os.O_APPEND | os.O_WRONLY
-				}
-			} else {
-				startByte = part.Start + currentOffset
-				mode = os.O_APPEND | os.O_WRONLY
-			}
-		} else {
-			// start fresh, temp doesn't match expected progress
-			atomic.StoreInt64(&part.CurrentOffset, 0)
-			mode = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
-		}
+	// we resume from current offset if we have progress, workers
+	// write at their offset in the allocated download file
+	startByte := part.Start + atomic.LoadInt64(&part.CurrentOffset)
+	if atomic.LoadInt64(&part.CurrentOffset) >= atomic.LoadInt64(&part.End)-part.Start+1 {
+		return nil
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -114,7 +87,6 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 		// the body starts at byte 0, so a resumed part has to restart
 		atomic.StoreInt64(&part.CurrentOffset, 0)
 		startByte = 0
-		mode = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	} else if resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("server returned unexpected status: %s", resp.Status)
 	} else {
@@ -143,7 +115,7 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 		}
 	}
 
-	file, err := os.OpenFile(filename, mode, 0644)
+	file, err := os.OpenFile(filename, os.O_WRONLY, 0644)
 	if err != nil {
 		return err
 	}
@@ -181,7 +153,8 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 				writeN = remaining
 			}
 			if writeN > 0 {
-				_, writeErr := file.Write(buf[:writeN])
+				writeOffset := part.Start + atomic.LoadInt64(&part.CurrentOffset)
+				_, writeErr := file.WriteAt(buf[:writeN], writeOffset)
 				if writeErr != nil {
 					return writeErr
 				}
