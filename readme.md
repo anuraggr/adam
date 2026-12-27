@@ -35,6 +35,11 @@ go build -o adam
 adam <url>
 ~~~
 
+**Headless (no TUI, for scripts):**
+~~~bash
+adam <url> -q
+~~~
+
 **View the status of all current and past downloads:**
 ~~~bash
 adam ls

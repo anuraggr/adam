@@ -26,6 +26,7 @@ func main() {
 	var url string
 	var customName string
 	var numWorkersFlag int
+	var quiet bool
 	var isResume bool
 
 	switch command {
@@ -104,9 +105,11 @@ func main() {
 				}
 				numWorkersFlag = workers
 				i++
+			case "-q", "--quiet":
+				quiet = true
 			default:
 				fmt.Printf("Error: unexpected argument '%s'\n", os.Args[i])
-				fmt.Println("Usage: adam <url> [-o <name>] [-w <workers>]")
+				fmt.Println("Usage: adam <url> [-o <name>] [-w <workers>] [-q]")
 				os.Exit(1)
 			}
 		}
@@ -121,6 +124,8 @@ func main() {
 	var rangeSupported bool
 	var outFileName string
 	var err error
+	var sessionLock *os.File
+	var lockName string
 
 	if isResume {
 		outFileName = os.Args[2]
@@ -158,6 +163,14 @@ func main() {
 			state.LastModified = probe.lastModified
 		}
 
+		sessionLock, err = util.AcquireSessionLock(outFileName)
+		if err != nil {
+			fmt.Println("Error:", err)
+			os.Exit(1)
+		}
+		lockName = outFileName
+		defer util.ReleaseSessionLock(sessionLock, lockName)
+
 		url = state.URL
 		totalSize = state.TotalSize
 		config.numWorkers = len(state.Parts)
@@ -182,6 +195,14 @@ func main() {
 		}
 		statePath := util.GetStatePath(outFileName)
 
+		sessionLock, err = util.AcquireSessionLock(outFileName)
+		if err != nil {
+			fmt.Println("Error:", err)
+			os.Exit(1)
+		}
+		lockName = outFileName
+		defer util.ReleaseSessionLock(sessionLock, lockName)
+
 		// remove any existing state and tmp files for this file, only
 		// after the server answered, so a failed probe doesn't destroy
 		// a resumable download
@@ -192,6 +213,7 @@ func main() {
 			file, err := os.Create(outFileName)
 			if err != nil {
 				fmt.Println("Error:", err)
+				util.ReleaseSessionLock(sessionLock, lockName)
 				os.Exit(1)
 			}
 			file.Close()
@@ -247,37 +269,44 @@ func main() {
 		}
 		if err := SaveState(statePath, state); err != nil {
 			fmt.Println("Error saving state:", err)
+			util.ReleaseSessionLock(sessionLock, lockName)
 			os.Exit(1)
 		}
 	}
 
 	model := ui.New(outFileName, totalSize)
-	program := tea.NewProgram(model, tea.WithAltScreen())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	var downloadResult error
 	downloadDone := make(chan struct{})
-	go func() {
-		defer close(downloadDone)
-		downloadResult = RunDownload(ctx, config, state, model, program)
-	}()
+	if quiet {
+		downloadResult = RunDownload(ctx, config, state, model, nil)
+		close(downloadDone)
+	} else {
+		program := tea.NewProgram(model, tea.WithAltScreen())
+		go func() {
+			defer close(downloadDone)
+			downloadResult = RunDownload(ctx, config, state, model, program)
+		}()
 
-	if _, err := program.Run(); err != nil {
-		// stop the workers and wait for them before exiting
-		cancel()
+		if _, err := program.Run(); err != nil {
+			// stop the workers and wait for them before exiting
+			cancel()
+			<-downloadDone
+			util.ReleaseSessionLock(sessionLock, lockName)
+			fmt.Printf("Error running TUI: %v\n", err)
+			os.Exit(1)
+		}
+
+		// user quit from the TUI (q/s/ctrl+c), stop the workers and wait
+		// for them to finish before saving or cleaning up
+		if model.GetQuitMode() != ui.QuitModeNone {
+			cancel()
+		}
 		<-downloadDone
-		fmt.Printf("Error running TUI: %v\n", err)
-		os.Exit(1)
 	}
-
-	// user quit from the TUI (q/s/ctrl+c), stop the workers and wait
-	// for them to finish before saving or cleaning up
-	if model.GetQuitMode() != ui.QuitModeNone {
-		cancel()
-	}
-	<-downloadDone
 
 	handleQuitMode(model.GetQuitMode(), state)
 
@@ -285,6 +314,10 @@ func main() {
 		fmt.Printf("Download complete: %s (%s)\n", state.Filename, util.FormatBytes(state.TotalSize))
 	}
 	if downloadResult != nil && !errors.Is(downloadResult, context.Canceled) {
+		if quiet {
+			fmt.Printf("\nError: %v\n", downloadResult)
+		}
+		util.ReleaseSessionLock(sessionLock, lockName)
 		os.Exit(1)
 	}
 }
@@ -335,6 +368,7 @@ Usage:
   adam <url>                   Start a new download
   adam <url> -o <name>         Download with custom filename
   adam <url> -w <workers>      Number of workers (default 8)
+  adam <url> -q                Quiet mode, no TUI (for scripts)
   adam resume <filename>       Resume a paused download
   adam update <file> <url>     Update the URL for a paused download
   adam rm <filename>           Delete a download session

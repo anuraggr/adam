@@ -1,10 +1,13 @@
 package util
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 func FormatBytes(bytes int64) string {
@@ -86,6 +89,54 @@ func CleanupTempFiles(baseFilename string) {
 	}
 	os.Remove(baseFilename + ".merge.tmp")
 	os.Remove(baseFilename + ".download")
+}
+
+// AcquireSessionLock takes an exclusive lockfile for a session so two
+// adam processes don't download (and corrupt) the same file at once.
+// locks left behind by dead processes are taken over.
+func AcquireSessionLock(filename string) (*os.File, error) {
+	lockPath := GetStatePath(filename) + ".lock"
+
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err == nil {
+		file.WriteString(strconv.Itoa(os.Getpid()))
+		return file, nil
+	}
+
+	data, readErr := os.ReadFile(lockPath)
+	if readErr != nil {
+		return nil, err
+	}
+	pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
+	if parseErr == nil && pid > 0 && processAlive(pid) {
+		return nil, fmt.Errorf("another adam process (pid %d) is already working on '%s'", pid, filename)
+	}
+
+	// stale lock from a dead process, take it over
+	os.Remove(lockPath)
+	file, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil, err
+	}
+	file.WriteString(strconv.Itoa(os.Getpid()))
+	return file, nil
+}
+
+func ReleaseSessionLock(file *os.File, filename string) {
+	if file == nil {
+		return
+	}
+	file.Close()
+	os.Remove(GetStatePath(filename) + ".lock")
+}
+
+func processAlive(pid int) bool {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	err = process.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, os.ErrPermission)
 }
 
 func MoveToComplete(filename string) error {

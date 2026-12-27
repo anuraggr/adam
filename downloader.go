@@ -44,12 +44,19 @@ type workerControl struct {
 	cancel context.CancelFunc
 }
 
+// program is nil in quiet mode, where there's nobody to send messages to
+func sendMsg(program *tea.Program, msg tea.Msg) {
+	if program != nil {
+		program.Send(msg)
+	}
+}
+
 func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadState, model *ui.Model, program *tea.Program) error {
 	statePath := util.GetStatePath(state.Filename)
 	allocFilename := state.Filename + ".download"
 
 	if err := prepareDownloadFile(allocFilename, state); err != nil {
-		program.Send(ui.ErrorMsg{Error: err})
+		sendMsg(program, ui.ErrorMsg{Error: err})
 		return err
 	}
 
@@ -102,7 +109,14 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 				if speed > 0 {
 					timeRemaining = (state.TotalSize - currentBytes) / int64(speed)
 				}
-				program.Send(ui.SpeedMsg{BytesPerSec: speed, TimeRemaining: time.Duration(timeRemaining) * time.Second})
+				if program == nil {
+					percent := 0.0
+					if state.TotalSize > 0 {
+						percent = float64(currentBytes) / float64(state.TotalSize) * 100
+					}
+					fmt.Printf("\r%s %.1f%% (%s / %s)", state.Filename, percent, util.FormatBytes(currentBytes), util.FormatBytes(state.TotalSize))
+				}
+				sendMsg(program, ui.SpeedMsg{BytesPerSec: speed, TimeRemaining: time.Duration(timeRemaining) * time.Second})
 
 				if currentBytes >= state.TotalSize {
 					return
@@ -167,7 +181,7 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 	SaveState(statePath, state)
 
 	if downloadErr != nil {
-		program.Send(ui.ErrorMsg{Error: downloadErr})
+		sendMsg(program, ui.ErrorMsg{Error: downloadErr})
 		return downloadErr
 	}
 
@@ -179,13 +193,13 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 	// rename the download file to its final name
 	err := finishDownloadFile(allocFilename, state)
 	if err != nil {
-		program.Send(ui.ErrorMsg{Error: fmt.Errorf("failed to finish download: %v", err)})
+		sendMsg(program, ui.ErrorMsg{Error: fmt.Errorf("failed to finish download: %v", err)})
 		return err
 	}
 
 	util.CompleteSession(state.Filename)
 
-	program.Send(ui.DoneMsg{})
+	sendMsg(program, ui.DoneMsg{})
 	return nil
 }
 
@@ -358,7 +372,7 @@ func stealWork(state *DownloadState, partsMu *sync.Mutex, model *ui.Model, progr
 		End:   victimEnd,
 	}
 
-	program.Send(ui.DebugMsg{Message: fmt.Sprintf(
+	sendMsg(program, ui.DebugMsg{Message: fmt.Sprintf(
 		"Worker stole from part %d: new part %d [%s-%s]",
 		victim.ID, newPart.ID,
 		formatBytesShort(newPart.Start), formatBytesShort(newPart.End),
@@ -424,7 +438,7 @@ func checkAndRestartSlowWorkers(ctx context.Context, state *DownloadState, worke
 
 	threshold := meanSpeed * config.slowWorkerThreshold
 
-	program.Send(ui.DebugMsg{Message: fmt.Sprintf("Speed check: mean=%.1f KB/s, threshold=%.1f KB/s", meanSpeed/1024, threshold/1024)})
+	sendMsg(program, ui.DebugMsg{Message: fmt.Sprintf("Speed check: mean=%.1f KB/s, threshold=%.1f KB/s", meanSpeed/1024, threshold/1024)})
 
 	for i, part := range activeWorkers {
 		if speeds[i] < threshold && part.Restarts < config.maxWorkerRestarts {
@@ -456,7 +470,7 @@ func checkAndRestartSlowWorkers(ctx context.Context, state *DownloadState, worke
 			wg.Add(1)
 			launchMu.Unlock()
 
-			program.Send(ui.DebugMsg{Message: fmt.Sprintf("Restarting worker %d (%.1f KB/s < %.1f KB/s) [restart %d/%d]", part.ID, speeds[i]/1024, threshold/1024, part.Restarts, config.maxWorkerRestarts)})
+			sendMsg(program, ui.DebugMsg{Message: fmt.Sprintf("Restarting worker %d (%.1f KB/s < %.1f KB/s) [restart %d/%d]", part.ID, speeds[i]/1024, threshold/1024, part.Restarts, config.maxWorkerRestarts)})
 			go runWorker(ctx, state.URL, part, state, model, config, wg, downloadErr, errMu, partsMu, workerCtx, ctxMu, program)
 		}
 	}

@@ -89,6 +89,13 @@ func loadSessionsFromDir(dir string) []*DownloadState {
 }
 
 func updateSessionUrl(targetFile string, newUrl string) bool {
+	lockFile, err := util.AcquireSessionLock(targetFile)
+	if err != nil {
+		fmt.Println("Error:", err)
+		return false
+	}
+	defer util.ReleaseSessionLock(lockFile, targetFile)
+
 	statePath := util.GetStatePath(targetFile)
 
 	if _, err := os.Stat(statePath + ".json"); os.IsNotExist(err) {
@@ -144,6 +151,13 @@ func updateSessionUrl(targetFile string, newUrl string) bool {
 }
 
 func deleteSession(targetFile string) bool {
+	lockFile, err := util.AcquireSessionLock(targetFile)
+	if err != nil {
+		fmt.Println("Error:", err)
+		return false
+	}
+	defer util.ReleaseSessionLock(lockFile, targetFile)
+
 	ongoingPath := util.GetStatePath(targetFile) + ".json"
 	completePath := filepath.Join(util.GetCompleteDir(), targetFile+".json")
 
