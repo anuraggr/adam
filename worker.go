@@ -21,7 +21,7 @@ var ErrWorkerCancelled = errors.New("worker cancelled")
 func tryDownload(ctx context.Context, url string, part *Part, baseFilename string, model *ui.Model, maxRetries int) error {
 	filename := baseFilename + ".download"
 
-	model.RegisterWorker(part.ID, part.Start, atomic.LoadInt64(&part.End))
+	model.RegisterWorker(part.ID, part.Start, atomic.LoadInt64(&part.End), atomic.LoadInt64(&part.CurrentOffset))
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		err := downloadChunk(ctx, url, part, filename, model)

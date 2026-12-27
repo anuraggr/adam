@@ -189,6 +189,10 @@ func main() {
 	<-downloadDone
 
 	handleQuitMode(model.GetQuitMode(), state)
+
+	if model.GetQuitMode() == ui.QuitModeNone {
+		fmt.Printf("Download complete: %s (%s)\n", state.Filename, util.FormatBytes(state.TotalSize))
+	}
 }
 
 func handleQuitMode(mode ui.QuitMode, state *DownloadState) {

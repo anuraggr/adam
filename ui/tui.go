@@ -60,13 +60,23 @@ func New(fileName string, totalSize int64) *Model {
 	}
 }
 
-// register workers byte range
-func (m *Model) RegisterWorker(id int, start, end int64) {
+// register workers byte range, received is how much of it is already downloaded
+func (m *Model) RegisterWorker(id int, start, end, received int64) {
 	m.progressMu.Lock()
 	defer m.progressMu.Unlock()
 	m.workerProgress[id] = &WorkerProgress{
-		Start: start,
-		End:   end,
+		Start:    start,
+		End:      end,
+		Received: received,
+	}
+}
+
+// update a worker's end byte, used when work stealing shrinks its range
+func (m *Model) UpdateWorkerEnd(id int, end int64) {
+	m.progressMu.Lock()
+	defer m.progressMu.Unlock()
+	if wp, ok := m.workerProgress[id]; ok {
+		wp.End = end
 	}
 }
 
@@ -322,9 +332,9 @@ func (m *Model) View() string {
 	var gridBuilder strings.Builder
 	for i := 0; i < chunks; i++ {
 		if i < len(chunkStatus) && chunkStatus[i] {
-			gridBuilder.WriteString(CompleteStyle.Render(CompleteChar))
+			gridBuilder.WriteString(completeCell)
 		} else {
-			gridBuilder.WriteString(IncompleteStyle.Render(IncompleteChar))
+			gridBuilder.WriteString(incompleteCell)
 		}
 
 		if (i+1)%cols == 0 && i < chunks-1 {

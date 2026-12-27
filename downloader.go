@@ -80,6 +80,7 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 		defer ticker.Stop()
 
 		var lastBytes int64
+		lastTime := time.Now()
 		for {
 			select {
 			case <-done:
@@ -88,9 +89,14 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 				return
 			case <-ticker.C:
 				SaveState(statePath, state)
+				now := time.Now()
 				currentBytes := model.TotalReceived()
-				speed := float64(currentBytes-lastBytes) * 2 // bytes per second (500ms * 2)
+				speed := float64(currentBytes-lastBytes) / now.Sub(lastTime).Seconds()
+				if speed < 0 {
+					speed = 0
+				}
 				lastBytes = currentBytes
+				lastTime = now
 
 				var timeRemaining int64
 				if speed > 0 {
@@ -132,8 +138,7 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 
 		if isComplete {
 			partEnd := atomic.LoadInt64(&part.End)
-			model.RegisterWorker(part.ID, part.Start, partEnd)
-			model.UpdateWorkerProgress(part.ID, partEnd-part.Start+1)
+			model.RegisterWorker(part.ID, part.Start, partEnd, partEnd-part.Start+1)
 			continue
 		}
 
@@ -283,13 +288,13 @@ func runWorker(ctx context.Context, url string, part *Part, state *DownloadState
 			return
 		}
 
-		stolenPart := stealWork(state, partsMu, program, config)
+		stolenPart := stealWork(state, partsMu, model, program, config)
 		if stolenPart == nil {
 			return // nothing left to steal
 		}
 
 		// register the stolen part with the UI
-		model.RegisterWorker(stolenPart.ID, stolenPart.Start, atomic.LoadInt64(&stolenPart.End))
+		model.RegisterWorker(stolenPart.ID, stolenPart.Start, atomic.LoadInt64(&stolenPart.End), atomic.LoadInt64(&stolenPart.CurrentOffset))
 
 		// create a new context for this stolen work
 		newCtx, newCancel := context.WithCancel(ctx)
@@ -321,7 +326,7 @@ func runWorker(ctx context.Context, url string, part *Part, state *DownloadState
 
 // stealWork finds the worker with the most remaining bytes and steals the
 // back half of its range. Returns nil if no worker has enough to steal.
-func stealWork(state *DownloadState, partsMu *sync.Mutex, program *tea.Program, config DownloadConfig) *Part {
+func stealWork(state *DownloadState, partsMu *sync.Mutex, model *ui.Model, program *tea.Program, config DownloadConfig) *Part {
 	partsMu.Lock()
 	defer partsMu.Unlock()
 
@@ -365,6 +370,7 @@ func stealWork(state *DownloadState, partsMu *sync.Mutex, program *tea.Program, 
 
 	// shrink the victim's range atomically so the worker sees it
 	atomic.StoreInt64(&victim.End, midpoint-1)
+	model.UpdateWorkerEnd(victim.ID, midpoint-1)
 
 	state.Parts = append(state.Parts, newPart)
 	return newPart

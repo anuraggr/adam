@@ -45,3 +45,9 @@ const (
 	CompleteChar   = "█"
 	IncompleteChar = "░"
 )
+
+// render cells once instead of on every frame
+var (
+	completeCell   = CompleteStyle.Render(CompleteChar)
+	incompleteCell = IncompleteStyle.Render(IncompleteChar)
+)
