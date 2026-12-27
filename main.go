@@ -355,6 +355,7 @@ func downloadFilename(rawURL string) string {
 		if name != "" && name != "." && name != "/" {
 			return sanitizeFilename(name)
 		}
+		return "download"
 	}
 	return sanitizeFilename(filepath.Base(rawURL))
 }

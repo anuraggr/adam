@@ -1,0 +1,9 @@
+# built binary
+/adam
+/adam.exe
+
+# downloaded files and temp files
+/*.download
+/*.part_*.tmp
+/*.merge.tmp
+/*.json.tmp
