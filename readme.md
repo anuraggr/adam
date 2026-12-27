@@ -14,7 +14,7 @@ A high-performance CLI download manager written in Go.
 ## Installation
 
 ### Option 1: Using Go (Recommended)
-If you have Go 1.23 or newer installed, you can install `adam` directly:
+If you have Go 1.25 or newer installed, you can install `adam` directly:
 
 ~~~bash
 go install github.com/anuraggr/adam@latest
@@ -22,7 +22,7 @@ go install github.com/anuraggr/adam@latest
 *Make sure your `$(go env GOPATH)/bin` is in your system `PATH`.*
 
 ### Option 2: Build from Source
-Requires Go 1.23 or newer.
+Requires Go 1.25 or newer.
 ~~~bash
 git clone https://github.com/anuraggr/adam.git
 cd adam
