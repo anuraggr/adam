@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anuraggr/adam/ui"
 )
@@ -77,5 +78,41 @@ func TestRunDownloadIntoPreallocatedFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "out.bin.download")); !os.IsNotExist(err) {
 		t.Errorf("download file left behind after completion")
+	}
+}
+
+func TestDownloadChunkStallTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Range", "bytes 0-999/1000")
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(make([]byte, 100))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		// stall mid-body until the client goes away
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	allocPath := filepath.Join(dir, "out.bin.download")
+	file, err := os.Create(allocPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(1000); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+
+	part := &Part{ID: 0, Start: 0, End: 999}
+	start := time.Now()
+	err = downloadChunk(context.Background(), server.URL, part, allocPath, ui.New("out.bin", 1000), 300*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "stalled") {
+		t.Fatalf("err=%v want stall timeout error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("stall took %s, want prompt timeout", elapsed)
 	}
 }

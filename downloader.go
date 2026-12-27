@@ -7,7 +7,7 @@ import (
 	"os"
 	"sync"
 
-	//shrinking the victims size should be an atomic operation
+	// part ends are shrunk atomically by work stealing
 	"sync/atomic"
 	"time"
 
@@ -25,6 +25,8 @@ type DownloadConfig struct {
 	slowWorkerThreshold    float64
 	maxWorkerRestarts      int
 	minStealSize           int64
+	stateInterval          time.Duration
+	stallTimeout           time.Duration
 }
 
 func DefaultConfig() DownloadConfig {
@@ -36,6 +38,8 @@ func DefaultConfig() DownloadConfig {
 		slowWorkerThreshold:    0.3,
 		maxWorkerRestarts:      5,
 		minStealSize:           5 * 1024 * 1024,
+		stateInterval:          500 * time.Millisecond,
+		stallTimeout:           30 * time.Second,
 	}
 }
 
@@ -83,7 +87,11 @@ func RunDownload(ctx context.Context, config DownloadConfig, state *DownloadStat
 	helperWg.Add(1)
 	go func() {
 		defer helperWg.Done()
-		ticker := time.NewTicker(500 * time.Millisecond)
+		stateInterval := config.stateInterval
+		if stateInterval <= 0 {
+			stateInterval = 500 * time.Millisecond
+		}
+		ticker := time.NewTicker(stateInterval)
 		defer ticker.Stop()
 
 		var lastBytes int64
@@ -285,7 +293,7 @@ func recordDownloadError(err error, downloadErr *error, errMu *sync.Mutex) {
 func runWorker(ctx context.Context, url string, part *Part, state *DownloadState, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex, partsMu *sync.Mutex, workerCtx map[int]*workerControl, ctxMu *sync.RWMutex, program *tea.Program) {
 	defer wg.Done()
 
-	err := tryDownload(ctx, url, part, state.Filename, model, config.maxRetries)
+	err := tryDownload(ctx, url, part, state.Filename, model, config.maxRetries, config.stallTimeout)
 	if err != nil {
 		if errors.Is(err, ErrWorkerCancelled) {
 			return
@@ -322,7 +330,7 @@ func runWorker(ctx context.Context, url string, part *Part, state *DownloadState
 		workerCtx[stolenPart.ID] = &workerControl{ctx: newCtx, cancel: newCancel}
 		ctxMu.Unlock()
 
-		err := tryDownload(newCtx, url, stolenPart, state.Filename, model, config.maxRetries)
+		err := tryDownload(newCtx, url, stolenPart, state.Filename, model, config.maxRetries, config.stallTimeout)
 		if err != nil {
 			if errors.Is(err, ErrWorkerCancelled) {
 				return

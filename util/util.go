@@ -55,7 +55,11 @@ func GetConfigDir() string {
 	}
 
 	dir := filepath.Join(configDir, "adam")
-	os.MkdirAll(dir, 0700)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		// fall back to a temp dir rather than failing every save
+		dir = filepath.Join(os.TempDir(), "adam")
+		os.MkdirAll(dir, 0700)
+	}
 
 	return dir
 }

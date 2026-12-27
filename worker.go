@@ -26,14 +26,14 @@ var downloadClient = func() *http.Client {
 	return &http.Client{Transport: transport}
 }()
 
-func tryDownload(ctx context.Context, url string, part *Part, baseFilename string, model *ui.Model, maxRetries int) error {
+func tryDownload(ctx context.Context, url string, part *Part, baseFilename string, model *ui.Model, maxRetries int, stallTimeout time.Duration) error {
 	filename := baseFilename + ".download"
 
 	model.RegisterWorker(part.ID, part.Start, atomic.LoadInt64(&part.End), atomic.LoadInt64(&part.CurrentOffset))
 
 	var lastErr error
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		err := downloadChunk(ctx, url, part, filename, model)
+		err := downloadChunk(ctx, url, part, filename, model, stallTimeout)
 		if err == nil {
 			return nil
 		}
@@ -60,7 +60,7 @@ func tryDownload(ctx context.Context, url string, part *Part, baseFilename strin
 	return fmt.Errorf("worker %d failed after %d retries: %w", part.ID, maxRetries, lastErr)
 }
 
-func downloadChunk(ctx context.Context, url string, part *Part, filename string, model *ui.Model) error {
+func downloadChunk(ctx context.Context, url string, part *Part, filename string, model *ui.Model, stallTimeout time.Duration) error {
 	// we resume from current offset if we have progress, workers
 	// write at their offset in the allocated download file
 	startByte := part.Start + atomic.LoadInt64(&part.CurrentOffset)
@@ -68,7 +68,9 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 		return nil
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", url, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
@@ -141,18 +143,27 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 	}
 	defer file.Close()
 
-	//Increased buffer size from 32kb to 128kb to
-	//decrease the number of syscalls
-	buf := make([]byte, 128*1024) // 128kb buffer
-
-	for {
-		// check if cancelled
-		select {
-		case <-ctx.Done():
-			return ErrWorkerCancelled
-		default:
+	// read in a goroutine so we can give up when the server stalls
+	// mid-body instead of blocking on Read forever
+	type chunkResult struct {
+		data []byte
+		err  error
+	}
+	chunks := make(chan chunkResult, 1)
+	go func() {
+		for {
+			// 128kb buffers to decrease the number of syscalls
+			buf := make([]byte, 128*1024)
+			n, readErr := resp.Body.Read(buf)
+			chunks <- chunkResult{data: buf[:n], err: readErr}
+			if readErr != nil {
+				return
+			}
 		}
+	}()
 
+readLoop:
+	for {
 		// check if our range was shrunk by work stealing
 		partSize := atomic.LoadInt64(&part.End) - part.Start + 1
 		if atomic.LoadInt64(&part.CurrentOffset) >= partSize {
@@ -164,44 +175,58 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 			return ErrWorkerCancelled
 		}
 
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			writeN := int64(n)
-			// clamp write to part boundary (may have shrunk due to work stealing)
-			remaining := atomic.LoadInt64(&part.End) - part.Start + 1 - atomic.LoadInt64(&part.CurrentOffset)
-			if writeN > remaining {
-				writeN = remaining
-			}
-			if writeN > 0 {
-				// claim the range before writing it so work stealing,
-				// which reads the offset, never sees a half-written chunk
-				currentOffset := atomic.AddInt64(&part.CurrentOffset, writeN)
-				writeOffset := part.Start + (currentOffset - writeN)
-				if _, writeErr := file.WriteAt(buf[:writeN], writeOffset); writeErr != nil {
-					atomic.AddInt64(&part.CurrentOffset, -writeN)
-					return writeErr
+		var stallCh <-chan time.Time
+		if stallTimeout > 0 {
+			stallCh = time.After(stallTimeout)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ErrWorkerCancelled
+		case <-stallCh:
+			return fmt.Errorf("download stalled: no data received for %s (worker %d)", stallTimeout, part.ID)
+		case result := <-chunks:
+			if len(result.data) > 0 {
+				writeN := int64(len(result.data))
+				// clamp write to part boundary (may have shrunk due to work stealing)
+				remaining := atomic.LoadInt64(&part.End) - part.Start + 1 - atomic.LoadInt64(&part.CurrentOffset)
+				if writeN > remaining {
+					writeN = remaining
 				}
-				model.UpdateWorkerProgress(part.ID, currentOffset)
+				if writeN > 0 {
+					// claim the range before writing it so work stealing,
+					// which reads the offset, never sees a half-written chunk
+					currentOffset := atomic.AddInt64(&part.CurrentOffset, writeN)
+					writeOffset := part.Start + (currentOffset - writeN)
+					if _, writeErr := file.WriteAt(result.data[:writeN], writeOffset); writeErr != nil {
+						atomic.AddInt64(&part.CurrentOffset, -writeN)
+						return writeErr
+					}
+					model.UpdateWorkerProgress(part.ID, currentOffset)
+				}
+
+				// check again after write
+				if atomic.LoadInt64(&part.CurrentOffset) >= atomic.LoadInt64(&part.End)-part.Start+1 {
+					break readLoop
+				}
 			}
 
-			// check again after write
-			if atomic.LoadInt64(&part.CurrentOffset) >= atomic.LoadInt64(&part.End)-part.Start+1 {
-				break
+			if result.err == io.EOF {
+				// only complete if we actually received the whole part,
+				// a short body means the connection closed early
+				partSize := atomic.LoadInt64(&part.End) - part.Start + 1
+				currentOffset := atomic.LoadInt64(&part.CurrentOffset)
+				if currentOffset < partSize {
+					return fmt.Errorf("connection closed early after %d/%d bytes for worker %d", currentOffset, partSize, part.ID)
+				}
+				break readLoop
 			}
-		}
-
-		if readErr == io.EOF {
-			// only complete if we actually received the whole part,
-			// a short body means the connection closed early
-			partSize := atomic.LoadInt64(&part.End) - part.Start + 1
-			currentOffset := atomic.LoadInt64(&part.CurrentOffset)
-			if currentOffset < partSize {
-				return fmt.Errorf("connection closed early after %d/%d bytes for worker %d", currentOffset, partSize, part.ID)
+			if result.err != nil {
+				if ctx.Err() != nil {
+					return ErrWorkerCancelled
+				}
+				return result.err
 			}
-			break
-		}
-		if readErr != nil {
-			return readErr
 		}
 	}
 

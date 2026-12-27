@@ -15,7 +15,7 @@ type Part struct {
 	End           int64 `json:"end"`
 	CurrentOffset int64 `json:"current_offset"`
 	IsComplete    bool  `json:"is_complete"`
-	// below fiels are non persistant
+	// below fields are non persistent
 	Restarts  int   `json:"-"`
 	LastBytes int64 `json:"-"`
 }
@@ -36,7 +36,7 @@ type DownloadState struct {
 	mu sync.Mutex
 }
 
-func SaveState(filename string, state *DownloadState) error {
+func SaveState(statePath string, state *DownloadState) error {
 	// snapshot the state under mu so marshaling doesn't race with
 	// workers updating parts, offsets are read atomically
 	state.mu.Lock()
@@ -60,7 +60,7 @@ func SaveState(filename string, state *DownloadState) error {
 	}
 	state.mu.Unlock()
 
-	//conv struct to json format
+	//convert struct to json format
 	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
@@ -68,7 +68,7 @@ func SaveState(filename string, state *DownloadState) error {
 
 	// write to a temp file and rename it over the state file, so a
 	// crash mid-write doesn't corrupt the previous state
-	tmpFilename := filename + ".json.tmp"
+	tmpFilename := statePath + ".json.tmp"
 	// state files can contain signed urls, keep them owner-only
 	file, err := os.OpenFile(tmpFilename, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
@@ -85,12 +85,12 @@ func SaveState(filename string, state *DownloadState) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpFilename, filename+".json"); err != nil {
+	if err := os.Rename(tmpFilename, statePath+".json"); err != nil {
 		return err
 	}
 
 	// sync the directory so the rename itself survives a crash
-	dir, err := os.Open(filepath.Dir(filename))
+	dir, err := os.Open(filepath.Dir(statePath))
 	if err != nil {
 		return err
 	}
@@ -98,8 +98,8 @@ func SaveState(filename string, state *DownloadState) error {
 	return dir.Sync()
 }
 
-func LoadState(filename string) (*DownloadState, error) {
-	data, err := os.ReadFile(filename + ".json")
+func LoadState(statePath string) (*DownloadState, error) {
+	data, err := os.ReadFile(statePath + ".json")
 	if err != nil {
 		return nil, err
 	}

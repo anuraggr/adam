@@ -6,7 +6,7 @@ A high-performance CLI download manager written in Go.
 
 ## Features
 
-- **Parallel Chunk Downloading:** Splits files into multiple parts using HTTP Range headers to saturate the connection.
+- **Parallel Chunk Downloading:** Splits files into multiple parts using HTTP Range headers to saturate the connection, writing straight into a preallocated file (no merge pass).
 - **Resumable Downloads:** State tracking allows you to pause and resume downloads without restarting from zero.
 - **Concurrency Control:** Efficiently manages Go routines to handle multiple worker threads.
 - **Cross-Platform:** Single binary executable for Linux, Windows, and macOS.
@@ -14,7 +14,7 @@ A high-performance CLI download manager written in Go.
 ## Installation
 
 ### Option 1: Using Go (Recommended)
-If you have Go installed, you can install `adam` directly:
+If you have Go 1.23 or newer installed, you can install `adam` directly:
 
 ~~~bash
 go install github.com/anuraggr/adam@latest
@@ -22,6 +22,7 @@ go install github.com/anuraggr/adam@latest
 *Make sure your `$(go env GOPATH)/bin` is in your system `PATH`.*
 
 ### Option 2: Build from Source
+Requires Go 1.23 or newer.
 ~~~bash
 git clone https://github.com/anuraggr/adam.git
 cd adam
@@ -38,6 +39,13 @@ adam <url>
 **Headless (no TUI, for scripts):**
 ~~~bash
 adam <url> -q
+~~~
+
+**Options:** `-o <name>` for a custom filename, `-w <workers>` for the number of workers (default 8).
+
+**Update the URL of a paused download** (e.g. when a signed link expired):
+~~~bash
+adam update <filename> <new_url>
 ~~~
 
 **View the status of all current and past downloads:**
