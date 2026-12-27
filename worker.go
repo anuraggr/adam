@@ -18,16 +18,26 @@ import (
 var ErrLinkExpired = errors.New("link expired")
 var ErrWorkerCancelled = errors.New("worker cancelled")
 
+// shared client with a timeout for slow servers answering headers,
+// a stalled connection still gets cancelled by the worker context
+var downloadClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{Transport: transport}
+}()
+
 func tryDownload(ctx context.Context, url string, part *Part, baseFilename string, model *ui.Model, maxRetries int) error {
 	filename := baseFilename + ".download"
 
 	model.RegisterWorker(part.ID, part.Start, atomic.LoadInt64(&part.End), atomic.LoadInt64(&part.CurrentOffset))
 
+	var lastErr error
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		err := downloadChunk(ctx, url, part, filename, model)
 		if err == nil {
 			return nil
 		}
+		lastErr = err
 
 		// don't retry if link expired or context cancelled
 		if errors.Is(err, ErrLinkExpired) || errors.Is(err, ErrWorkerCancelled) {
@@ -35,15 +45,19 @@ func tryDownload(ctx context.Context, url string, part *Part, baseFilename strin
 		}
 
 		if attempt < maxRetries {
+			backoff := time.Duration(1<<uint(attempt-1)) * time.Second
 			select {
 			case <-ctx.Done():
 				return ErrWorkerCancelled
-			case <-time.After(1 * time.Second): // backoff
+			case <-time.After(backoff):
 			}
 		}
 	}
 
-	return fmt.Errorf("worker %d failed after %d retries", part.ID, maxRetries)
+	if lastErr == nil {
+		return fmt.Errorf("worker %d failed after %d retries", part.ID, maxRetries)
+	}
+	return fmt.Errorf("worker %d failed after %d retries: %w", part.ID, maxRetries, lastErr)
 }
 
 func downloadChunk(ctx context.Context, url string, part *Part, filename string, model *ui.Model) error {
@@ -62,8 +76,7 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", startByte, requestedEnd))
 	req.Header.Set("User-Agent", "Adam/1.0")
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := downloadClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ErrWorkerCancelled
@@ -73,7 +86,14 @@ func downloadChunk(ctx context.Context, url string, part *Part, filename string,
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("%w: update download link with 'adam update'", ErrLinkExpired)
+		return fmt.Errorf("%w: server refused the download (403), update the download link with 'adam update' if it expired", ErrLinkExpired)
+	}
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
+			return fmt.Errorf("server returned unexpected status: %s (retry after %s)", resp.Status, retryAfter)
+		}
+		return fmt.Errorf("server returned unexpected status: %s", resp.Status)
 	}
 
 	// we asked for a specific byte range, so the server has to answer with

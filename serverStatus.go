@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var ErrNoRangeSupport = errors.New("server does not support range requests")
@@ -19,7 +20,7 @@ func checkServerSupport(url string) (int64, bool, error) {
 	req.Header.Set("Range", "bytes=0-0")
 	req.Header.Set("User-Agent", "Adam/1.0")
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, false, err

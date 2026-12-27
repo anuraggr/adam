@@ -84,19 +84,19 @@ func loadSessionsFromDir(dir string) []*DownloadState {
 	return sessions
 }
 
-func updateSessionUrl(targetFile string, newUrl string) {
+func updateSessionUrl(targetFile string, newUrl string) bool {
 	statePath := util.GetStatePath(targetFile)
 
 	if _, err := os.Stat(statePath + ".json"); os.IsNotExist(err) {
 		fmt.Printf("Error: Could not find session for '%s'\n", targetFile)
 		fmt.Println("Tip: Use the exact filename from 'adam ls'")
-		return
+		return false
 	}
 
 	state, err := LoadState(statePath)
 	if err != nil {
 		fmt.Println("Error loading state:", err)
-		return
+		return false
 	}
 
 	fmt.Printf("Updating URL for %s...\n", state.Filename)
@@ -107,7 +107,8 @@ func updateSessionUrl(targetFile string, newUrl string) {
 	err = SaveState(statePath, state)
 	if err != nil {
 		fmt.Println("Error saving state:", err)
-	} else {
-		fmt.Println("Success! Run 'adam resume " + targetFile + "' to continue.")
+		return false
 	}
+	fmt.Println("Success! Run 'adam resume " + targetFile + "' to continue.")
+	return true
 }

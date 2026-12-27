@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Println("Usage: adam <url> [-o <name>] | adam resume <filename> | adam ls")
-		return
+		os.Exit(1)
 	}
 	command := os.Args[1]
 	var url string
@@ -41,13 +42,15 @@ func main() {
 			fmt.Println("Usage: adam update <filename> <new_url>")
 			return
 		}
-		updateSessionUrl(os.Args[2], os.Args[3])
+		if !updateSessionUrl(os.Args[2], os.Args[3]) {
+			os.Exit(1)
+		}
 		return
 
 	case "resume":
 		if len(os.Args) < 3 {
 			fmt.Println("Usage: adam resume <filename>")
-			return
+			os.Exit(1)
 		}
 		isResume = true
 
@@ -80,7 +83,7 @@ func main() {
 		state, err = LoadState(statePath)
 		if err != nil {
 			fmt.Printf("Error: No session found for '%s'\n", outFileName)
-			return
+			os.Exit(1)
 		}
 		url = state.URL
 		totalSize = state.TotalSize
@@ -98,7 +101,7 @@ func main() {
 		totalSize, rangeSupported, err = checkServerSupport(url)
 		if err != nil {
 			fmt.Println("Error:", err)
-			return
+			os.Exit(1)
 		}
 
 		// remove any existing state and tmp files for this file, only
@@ -111,7 +114,7 @@ func main() {
 			file, err := os.Create(outFileName)
 			if err != nil {
 				fmt.Println("Error:", err)
-				return
+				os.Exit(1)
 			}
 			file.Close()
 
@@ -158,7 +161,10 @@ func main() {
 				End:   end,
 			}
 		}
-		SaveState(statePath, state)
+		if err := SaveState(statePath, state); err != nil {
+			fmt.Println("Error saving state:", err)
+			os.Exit(1)
+		}
 	}
 
 	model := ui.New(outFileName, totalSize)
@@ -167,10 +173,11 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	var downloadResult error
 	downloadDone := make(chan struct{})
 	go func() {
 		defer close(downloadDone)
-		RunDownload(ctx, config, state, model, program)
+		downloadResult = RunDownload(ctx, config, state, model, program)
 	}()
 
 	if _, err := program.Run(); err != nil {
@@ -190,8 +197,11 @@ func main() {
 
 	handleQuitMode(model.GetQuitMode(), state)
 
-	if model.GetQuitMode() == ui.QuitModeNone {
+	if downloadResult == nil && model.GetQuitMode() == ui.QuitModeNone {
 		fmt.Printf("Download complete: %s (%s)\n", state.Filename, util.FormatBytes(state.TotalSize))
+	}
+	if downloadResult != nil && !errors.Is(downloadResult, context.Canceled) {
+		os.Exit(1)
 	}
 }
 
@@ -202,8 +212,11 @@ func handleQuitMode(mode ui.QuitMode, state *DownloadState) {
 		fmt.Println("Download cancelled.")
 
 	case ui.QuitModeSave:
-		SaveState(util.GetStatePath(state.Filename), state)
-		fmt.Printf("Download paused. Resume with: adam resume %s\n", state.Filename)
+		if err := SaveState(util.GetStatePath(state.Filename), state); err != nil {
+			fmt.Println("Error saving state:", err)
+		} else {
+			fmt.Printf("Download paused. Resume with: adam resume %s\n", state.Filename)
+		}
 	}
 }
 

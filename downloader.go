@@ -255,6 +255,16 @@ func finishDownloadFile(filename string, state *DownloadState) error {
 	return os.Rename(filename, state.Filename)
 }
 
+// keep the first error, unless it's a link expiry which takes priority
+// because the user has to update the link to continue either way
+func recordDownloadError(err error, downloadErr *error, errMu *sync.Mutex) {
+	errMu.Lock()
+	defer errMu.Unlock()
+	if *downloadErr == nil || errors.Is(err, ErrLinkExpired) {
+		*downloadErr = err
+	}
+}
+
 func runWorker(ctx context.Context, url string, part *Part, state *DownloadState, model *ui.Model, config DownloadConfig, wg *sync.WaitGroup, downloadErr *error, errMu *sync.Mutex, partsMu *sync.Mutex, workerCtx map[int]*workerControl, ctxMu *sync.RWMutex, program *tea.Program) {
 	defer wg.Done()
 
@@ -263,14 +273,7 @@ func runWorker(ctx context.Context, url string, part *Part, state *DownloadState
 		if errors.Is(err, ErrWorkerCancelled) {
 			return
 		}
-		errMu.Lock()
-		if *downloadErr == nil {
-			*downloadErr = err
-		}
-		if errors.Is(err, ErrLinkExpired) {
-			*downloadErr = err
-		}
-		errMu.Unlock()
+		recordDownloadError(err, downloadErr, errMu)
 		return
 	}
 
@@ -307,14 +310,7 @@ func runWorker(ctx context.Context, url string, part *Part, state *DownloadState
 			if errors.Is(err, ErrWorkerCancelled) {
 				return
 			}
-			errMu.Lock()
-			if *downloadErr == nil {
-				*downloadErr = err
-			}
-			if errors.Is(err, ErrLinkExpired) {
-				*downloadErr = err
-			}
-			errMu.Unlock()
+			recordDownloadError(err, downloadErr, errMu)
 			return
 		}
 
