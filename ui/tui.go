@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -102,15 +103,24 @@ func (m *Model) IsPaused() bool {
 	return m.paused
 }
 
-func (m *Model) WaitIfPaused() {
-	m.pauseMu.RLock()
-	if m.paused {
+// returns false if the context was cancelled while paused
+func (m *Model) WaitIfPaused(ctx context.Context) bool {
+	for {
+		m.pauseMu.RLock()
+		paused := m.paused
 		ch := m.pauseCh
 		m.pauseMu.RUnlock()
-		<-ch // block until resumed
-		return
+
+		if !paused {
+			return true
+		}
+
+		select {
+		case <-ch: // resumed, check again in case we were paused again
+		case <-ctx.Done():
+			return false
+		}
 	}
-	m.pauseMu.RUnlock()
 }
 
 func (m *Model) SetQuitMode(mode QuitMode) {
@@ -237,8 +247,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mu.Lock()
 		m.width = msg.Width
 		m.height = msg.Height
-		m.mu.Unlock()
 		m.recalculateGrid()
+		m.mu.Unlock()
 		return m, tea.ClearScreen
 
 	case SpeedMsg:
@@ -294,6 +304,7 @@ func (m *Model) View() string {
 	fileName := m.fileName
 	bytesTotal := m.bytesTotal
 	startTime := m.startTime
+	timeRemaining := m.timeRemaining
 	m.mu.RUnlock()
 
 	if width == 0 || chunks == 0 {
@@ -337,7 +348,7 @@ func (m *Model) View() string {
 	speedStr := SpeedStyle.Render(util.FormatSpeed(speed))
 	receivedStr := util.FormatBytes(received)
 	totalStr := util.FormatBytes(bytesTotal)
-	timeRemainingStr := formatDuration(m.timeRemaining)
+	timeRemainingStr := formatDuration(timeRemaining)
 
 	stats := StatsStyle.Render(fmt.Sprintf(
 		"Progress: %s (%s / %s) │ Speed: %s │ ETA: %s │ Elapsed: %s",

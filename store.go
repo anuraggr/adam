@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"sync"
+	"sync/atomic"
 )
 
 type Part struct {
@@ -21,11 +23,35 @@ type DownloadState struct {
 	Filename  string  `json:"filename"`
 	TotalSize int64   `json:"total_size"`
 	Parts     []*Part `json:"parts"`
+
+	// mu guards Parts and Part.IsComplete, workers update the
+	// offset and end fields atomically instead
+	mu sync.Mutex
 }
 
 func SaveState(filename string, state *DownloadState) error {
+	// snapshot the state under mu so marshaling doesn't race with
+	// workers updating parts, offsets are read atomically
+	state.mu.Lock()
+	snapshot := &DownloadState{
+		URL:       state.URL,
+		Filename:  state.Filename,
+		TotalSize: state.TotalSize,
+		Parts:     make([]*Part, len(state.Parts)),
+	}
+	for i, part := range state.Parts {
+		snapshot.Parts[i] = &Part{
+			ID:            part.ID,
+			Start:         part.Start,
+			End:           atomic.LoadInt64(&part.End),
+			CurrentOffset: atomic.LoadInt64(&part.CurrentOffset),
+			IsComplete:    part.IsComplete,
+		}
+	}
+	state.mu.Unlock()
+
 	//conv struct to json format
-	data, err := json.MarshalIndent(state, "", "  ")
+	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
 	}

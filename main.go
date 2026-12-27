@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,6 +69,7 @@ func main() {
 	config := DefaultConfig()
 	var state *DownloadState
 	var totalSize int64
+	var rangeSupported bool
 	var outFileName string
 	var err error
 
@@ -96,15 +98,41 @@ func main() {
 		// remove any existing state and tmp files for this file
 		util.CleanupSession(outFileName, 20) // 20 as max possible workers to clean
 
-		totalSize, err = checkServerSupport(url)
-		if err == ErrNoRangeSupport {
-			fmt.Println("Server does not support range requests. Falling back to a single worker.")
-			config.numWorkers = 1
-			err = nil
-		}
+		totalSize, rangeSupported, err = checkServerSupport(url)
 		if err != nil {
 			fmt.Println("Error:", err)
 			return
+		}
+
+		if totalSize == 0 {
+			// empty file, nothing to download
+			file, err := os.Create(outFileName)
+			if err != nil {
+				fmt.Println("Error:", err)
+				return
+			}
+			file.Close()
+
+			state = &DownloadState{
+				URL:       url,
+				Filename:  outFileName,
+				TotalSize: totalSize,
+				Parts:     []*Part{},
+			}
+			SaveState(statePath, state)
+			util.CompleteSession(outFileName, 0)
+			fmt.Println("Download complete.")
+			return
+		}
+
+		if !rangeSupported {
+			fmt.Println("Server does not support range requests. Falling back to a single worker.")
+			config.numWorkers = 1
+		}
+
+		// don't create workers with empty ranges for small files
+		if int64(config.numWorkers) > totalSize {
+			config.numWorkers = int(totalSize)
 		}
 
 		state = &DownloadState{
@@ -134,14 +162,29 @@ func main() {
 	model := ui.New(outFileName, totalSize)
 	program := tea.NewProgram(model, tea.WithAltScreen())
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	downloadDone := make(chan struct{})
 	go func() {
-		RunDownload(config, state, model, program)
+		defer close(downloadDone)
+		RunDownload(ctx, config, state, model, program)
 	}()
 
 	if _, err := program.Run(); err != nil {
+		// stop the workers and wait for them before exiting
+		cancel()
+		<-downloadDone
 		fmt.Printf("Error running TUI: %v\n", err)
 		os.Exit(1)
 	}
+
+	// user quit from the TUI (q/s/ctrl+c), stop the workers and wait
+	// for them to finish before saving or cleaning up
+	if model.GetQuitMode() != ui.QuitModeNone {
+		cancel()
+	}
+	<-downloadDone
 
 	handleQuitMode(model.GetQuitMode(), state)
 }
